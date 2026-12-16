@@ -96,6 +96,27 @@ export function capture(api, bootstrap) {
   return { head, bytes, current: priorCount(bytes) };
 }
 
+function isActionsBot(account) {
+  return account?.type === 'Bot' && account.id === 41898282 && account.login === 'github-actions[bot]';
+}
+
+// The Git database response carries display names, not account identities.
+// GitHub can sign the Actions bot's default commit as its web-flow account.
+// Resolve both accounts and the signature before making the commit visible.
+function checkIdentity(api, created) {
+  const commit = sha(created.sha);
+  const resolved = api('GET', '/commits/' + commit);
+  const { author, committer } = resolved;
+  const verification = resolved.commit?.verification;
+  const githubSigned = committer?.login === 'web-flow' && committer.id === 19864447 &&
+    created.committer?.name === 'GitHub' && created.committer.email === 'noreply@github.com' &&
+    verification?.verified === true && verification.reason === 'valid';
+  if (resolved.sha !== commit || !isActionsBot(author) || (!isActionsBot(committer) && !githubSigned)) {
+    throw new StreakError('PUBLISH_DENIED', 'Unexpected commit identity or signature at ' + commit);
+  }
+  return { author: author.login, committer: committer.login };
+}
+
 export function publish(api, previous, bytes) {
   if (previous.bytes?.equals(bytes)) return { outcome: 'unchanged', commit: previous.head };
   const blob = api('POST', '/git/blobs', { encoding: 'base64', content: bytes.toString('base64') });
@@ -107,9 +128,7 @@ export function publish(api, previous, bytes) {
     parents: previous.head ? [previous.head] : [],
   });
   const commit = sha(created.sha);
-  if (created.author?.name !== 'github-actions[bot]' || created.committer?.name !== 'github-actions[bot]') {
-    throw new StreakError('PUBLISH_DENIED', 'Unexpected commit identity');
-  }
+  const identity = checkIdentity(api, created);
   try {
     if (previous.head) {
       api('PATCH', '/git/refs/heads/' + branch, { sha: commit, force: false });
@@ -125,5 +144,5 @@ export function publish(api, previous, bytes) {
   if (digest(readAsset(api, commit)) !== digest(bytes)) {
     throw new StreakError('VERIFY_FAILED', 'Published asset digest mismatch at ' + commit);
   }
-  return { outcome: 'published', commit };
+  return { outcome: 'published', commit, ...identity };
 }

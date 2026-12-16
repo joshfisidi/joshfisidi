@@ -17,7 +17,10 @@ const initial = '1'.repeat(40);
 const commit = '2'.repeat(40);
 const blob = '3'.repeat(40);
 const tree = '4'.repeat(40);
-const bot = { name: 'github-actions[bot]' };
+const bot = { name: 'github-actions[bot]', email: '41898282+github-actions[bot]@users.noreply.github.com' };
+const account = { login: 'github-actions[bot]', id: 41898282, type: 'Bot' };
+const signingAccount = { login: 'web-flow', id: 19864447, type: 'User' };
+const valid = { verified: true, reason: 'valid' };
 const counts = (current, total = 8421) => ({ total, current, longest: 127 });
 const response = (current, total = 8421) => Response.json({
   mode: 'daily', totalContributions: total, currentStreak: { length: current }, longestStreak: { length: 127 },
@@ -38,6 +41,9 @@ function setup(current = 42, behavior = {}) {
     if (override !== undefined) return override;
     if (method === 'GET') {
       if (!path) return { full_name: repo, default_branch: 'main' };
+      if (path === '/commits/' + commit) {
+        return { sha: commit, author: account, committer: account, commit: { verification: valid } };
+      }
       if (path === headPath) {
         if (!git.head) throw new StreakError('NOT_FOUND');
         return { ref, object: { type: 'commit', sha: git.head } };
@@ -242,13 +248,49 @@ test('no ref overwrite on conflict, write denial or unexpected author', async ()
   for (const behavior of [
     { conflict: true },
     { intercept: (_, path) => { if (path === updatePath) throw new StreakError('PUBLISH_DENIED'); } },
-    { intercept: (_, path) => path === '/git/commits' ? { sha: commit, author: { name: 'human' } } : undefined },
+    { intercept: (_, path) => path === '/commits/' + commit ?
+      { sha: commit, author: { type: 'User', login: 'human' }, committer: account } : undefined },
   ]) {
     const git = setup(42, behavior);
     assert.equal((await git.execute([43])).errorCode, behavior.conflict ? 'REF_CONFLICT' : 'PUBLISH_DENIED');
     assert.equal(git.head, initial);
     assert.equal(priorCount(git.card), 42);
     assert.ok(git.writes.filter(w => w.path === updatePath).length <= 1);
+  }
+});
+
+// GitHub's Git database returns names/emails, while GET /commits/{sha}
+// includes the linked accounts. Keep the two response shapes distinct.
+function signedCommit(overrides = {}) {
+  return setup(42, { intercept(method, path) {
+    if (method === 'POST' && path === '/git/commits') return {
+      sha: commit, author: bot, committer: { name: 'GitHub', email: 'noreply@github.com' }, verification: valid,
+    };
+    if (method === 'GET' && path === '/commits/' + commit) return {
+      sha: commit, author: account, committer: signingAccount, commit: { verification: valid }, ...overrides,
+    };
+  } });
+}
+
+test('GitHub-signed Actions commits verify by account before a non-forced update', async () => {
+  const git = signedCommit();
+  const result = await git.execute([43]);
+  assert.equal(result.outcome, 'published');
+  assert.equal(result.author, 'github-actions[bot]');
+  assert.equal(result.committer, 'web-flow');
+  const paths = git.calls.map(call => call.path);
+  assert.ok(paths.indexOf('/commits/' + commit) < paths.indexOf(updatePath));
+  assert.deepEqual(git.writes.at(-1).body, { sha: commit, force: false });
+});
+
+test('lookalike author, wrong signer, missing or invalid signature never move a ref', async () => {
+  for (const overrides of [{ author: { ...account, id: 1 } }, { author: { ...account, type: 'User' } },
+    { author: null }, { committer: { ...signingAccount, id: 1 } }, { committer: null }, { sha: initial },
+    { commit: {} }, { commit: { verification: { verified: false, reason: 'unsigned' } } }]) {
+    const git = signedCommit(overrides);
+    assert.equal((await git.execute([43])).errorCode, 'PUBLISH_DENIED');
+    assert.equal(git.head, initial);
+    assert.ok(git.writes.every(write => !write.path.startsWith('/git/refs')));
   }
 });
 
