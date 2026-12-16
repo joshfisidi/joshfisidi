@@ -6,7 +6,11 @@
 
 <p>
   <a href="https://github.com/joshfisidi">
-    <img src="https://streak-stats.demolab.com?user=joshfisidi&theme=dark&hide_border=true" />
+    <img
+      src="https://raw.githubusercontent.com/joshfisidi/joshfisidi/streak-assets/streak.svg"
+      width="640"
+      alt="Josh’s GitHub contributions, current daily streak, earned tier, next milestone and longest streak"
+    />
   </a>
 </p>
 
